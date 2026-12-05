@@ -15,8 +15,12 @@ import { OauthBoundService } from "./oauth-bound-service.js";
 import { PasskeyService } from "./passkey-service.js";
 import { InviteService } from "@certd/commercial-core";
 import { EntityManager } from "typeorm";
+import { LoginFailCacheCapacityError, loginFailCache } from "./login-fail-cache.js";
+import { resolveClientIp } from "../../acme-server/protocol/acme-access.js";
 
 const PASSWORD_LOGIN_GRACE_PERIOD_SECONDS = 10 * 60;
+const LOGIN_IP_FAIL_MAX = 100;
+const LOGIN_IP_FAIL_WINDOW_MS = 15 * 60 * 1000;
 
 /**
  */
@@ -32,6 +36,8 @@ export class LoginService {
   codeService: CodeService;
   @Config("auth.jwt")
   private jwt: any;
+  @Config("koa.trustProxyCidrs")
+  private trustProxyCidrs: string[] = ["127.0.0.0/8", "::1/128"];
 
   @Inject()
   sysSettingsService: SysSettingsService;
@@ -50,65 +56,86 @@ export class LoginService {
   @Inject()
   inviteService: InviteService;
 
+  private normalizeLoginIdentity(value: any) {
+    return String(value ?? "")
+      .trim()
+      .toLowerCase()
+      .slice(0, 128) || "-";
+  }
+
+  private resolveRequestIp(ctx: any): string | null {
+    const socketIp = ctx?.req?.socket?.remoteAddress || ctx?.request?.socket?.remoteAddress || ctx?.socket?.remoteAddress || ctx?.ip;
+    const xff = ctx?.get?.("x-forwarded-for") || ctx?.headers?.["x-forwarded-for"];
+    const trusted = Array.isArray(this.trustProxyCidrs) && this.trustProxyCidrs.length ? this.trustProxyCidrs : ["127.0.0.0/8", "::1/128"];
+    return resolveClientIp(String(socketIp || ""), xff, trusted) || null;
+  }
+
   checkIsBlocked(username: string) {
-    const blockDurationKey = `login_block_duration:${username}`;
-    const value = cache.get(blockDurationKey);
+    const blockDurationKey = `login_block_duration:${this.normalizeLoginIdentity(username)}`;
+    const value = loginFailCache.get(blockDurationKey);
     if (value) {
-      const ttl = cache.getRemainingTTL(blockDurationKey);
+      const ttl = loginFailCache.getRemainingTTL(blockDurationKey);
       const leftMin = Math.ceil(ttl / 1000 / 60);
       throw new CommonException(`账号被锁定，请${leftMin}分钟后重试`);
     }
   }
 
   clearCacheOnSuccess(username: string) {
-    cache.delete(`login_error_times:${username}`);
-    cache.delete(`login_block_times:${username}`);
-    cache.delete(`login_block_duration:${username}`);
+    const identity = this.normalizeLoginIdentity(username);
+    loginFailCache.delete(`login_error_times:${identity}`);
+    loginFailCache.delete(`login_block_times:${identity}`);
+    loginFailCache.delete(`login_block_duration:${identity}`);
   }
 
-  addErrorTimes(username: string, errorMessage: string, userId?: number) {
-    const errorTimesKey = `login_error_times:${username}`;
-    const blockTimesKey = `login_block_times:${username}`;
-    const blockDurationKey = `login_block_duration:${username}`;
-    let blockTimes = cache.get(blockTimesKey);
-    // let maxWaitMin = 2;
-    const maxRetryTimes = blockTimes > 1 ? 3 : 5;
-    if (blockTimes == null) {
-      blockTimes = 0;
-    }
-    // maxWaitMin = maxWaitMin * blockTimes;
-    // let ttl = maxWaitMin * 60 * 1000;
+  addErrorTimes(username: string, errorMessage: string, userId?: number, ctx?: any) {
+    const identity = this.normalizeLoginIdentity(username);
+    try {
+      const ip = this.resolveRequestIp(ctx);
+      if (ip) {
+        const ipFailures = loginFailCache.increment(`login_fail:ip:${ip}`, LOGIN_IP_FAIL_WINDOW_MS);
+        if (ipFailures > LOGIN_IP_FAIL_MAX) {
+          throw new LoginErrorException("登录失败次数过多，请稍后再试", 0, userId);
+        }
+      }
 
-    let errorTimes = cache.get(errorTimesKey);
+      const errorTimesKey = `login_error_times:${identity}`;
+      const blockTimesKey = `login_block_times:${identity}`;
+      const blockDurationKey = `login_block_duration:${identity}`;
+      let blockTimes = loginFailCache.get(blockTimesKey);
+      const maxRetryTimes = blockTimes > 1 ? 3 : 5;
+      if (blockTimes == null) {
+        blockTimes = 0;
+      }
 
-    if (errorTimes == null) {
-      errorTimes = 0;
+      let errorTimes = loginFailCache.get(errorTimesKey);
+      if (errorTimes == null) {
+        errorTimes = 0;
+      }
+      errorTimes += 1;
+      const ttl24H = 24 * 60 * 60 * 1000;
+      loginFailCache.set(errorTimesKey, errorTimes, ttl24H);
+      if (errorTimes > maxRetryTimes) {
+        blockTimes += 1;
+        loginFailCache.set(blockTimesKey, blockTimes, ttl24H);
+        //按照block次数指数递增，最长24小时
+        const ttl = Math.min(blockTimes * blockTimes * 60 * 1000, ttl24H);
+        const leftMin = Math.ceil(ttl / 1000 / 60);
+        loginFailCache.set(blockDurationKey, 1, ttl);
+        // 清除error次数
+        loginFailCache.delete(errorTimesKey);
+        throw new LoginErrorException(`登录失败次数过多，请${leftMin}分钟后重试`, 0, userId);
+      }
+      const leftTimes = maxRetryTimes - errorTimes;
+      if (leftTimes < 3) {
+        throw new LoginErrorException(`登录失败(${errorMessage})，剩余尝试次数：${leftTimes}`, leftTimes, userId);
+      }
+      throw new LoginErrorException(errorMessage, leftTimes, userId);
+    } catch (e) {
+      if (e instanceof LoginFailCacheCapacityError) {
+        throw new LoginErrorException("登录失败次数过多，请稍后再试", 0, userId);
+      }
+      throw e;
     }
-    errorTimes += 1;
-    const ttl24H = 24 * 60 * 60 * 1000;
-    cache.set(errorTimesKey, errorTimes, {
-      ttl: ttl24H,
-    });
-    if (errorTimes > maxRetryTimes) {
-      blockTimes += 1;
-      cache.set(blockTimesKey, blockTimes, {
-        ttl: ttl24H,
-      });
-      //按照block次数指数递增，最长24小时
-      const ttl = Math.min(blockTimes * blockTimes * 60 * 1000, ttl24H);
-      const leftMin = Math.ceil(ttl / 1000 / 60);
-      cache.set(blockDurationKey, 1, {
-        ttl: ttl,
-      });
-      // 清除error次数
-      cache.delete(errorTimesKey);
-      throw new LoginErrorException(`登录失败次数过多，请${leftMin}分钟后重试`, 0, userId);
-    }
-    const leftTimes = maxRetryTimes - errorTimes;
-    if (leftTimes < 3) {
-      throw new LoginErrorException(`登录失败(${errorMessage})，剩余尝试次数：${leftTimes}`, leftTimes, userId);
-    }
-    throw new LoginErrorException(errorMessage, leftTimes, userId);
   }
 
   async register(type: string, user: UserEntity, inviteCode?: string, withTx?: (tx: EntityManager) => Promise<void>) {
@@ -124,7 +151,7 @@ export class LoginService {
     return newUser;
   }
 
-  async loginBySmsCode(req: { mobile: string; phoneCode: string; smsCode: string; randomStr: string; inviteCode?: string }) {
+  async loginBySmsCode(req: { mobile: string; phoneCode: string; smsCode: string; randomStr: string; inviteCode?: string }, ctx?: any) {
     this.checkIsBlocked(req.mobile);
 
     const smsChecked = await this.codeService.checkSmsCode({
@@ -136,7 +163,7 @@ export class LoginService {
 
     const { mobile, phoneCode } = req;
     if (!smsChecked) {
-      this.addErrorTimes(mobile, "手机验证码错误");
+      this.addErrorTimes(mobile, "手机验证码错误", undefined, ctx);
     }
     let info = await this.userService.findOne({ phoneCode, mobile: mobile });
     if (info == null) {
@@ -152,7 +179,7 @@ export class LoginService {
     return this.onLoginSuccess(info);
   }
 
-  async loginByPassword(req: { username: string; password: string; phoneCode: string }) {
+  async loginByPassword(req: { username: string; password: string; phoneCode: string }, ctx?: any) {
     const publicSettings = await this.sysSettingsService.getPublicSettings();
     if (publicSettings.oauthOnly && process.uptime() >= PASSWORD_LOGIN_GRACE_PERIOD_SECONDS) {
       throw new CommonException(`当前站点仅允许第三方登录，如果需要使用密码登录，请在服务重启后的前10分钟内登录`);
@@ -173,7 +200,7 @@ export class LoginService {
     }
     const right = await this.userService.checkPassword(password, info.password, info.passwordVersion);
     if (!right) {
-      this.addErrorTimes(username, "用户名或密码错误", info.id);
+      this.addErrorTimes(username, "用户名或密码错误", info.id, ctx);
     }
     this.clearCacheOnSuccess(username);
     return this.onLoginSuccess(info);
