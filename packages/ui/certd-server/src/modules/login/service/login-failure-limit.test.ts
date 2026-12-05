@@ -9,10 +9,10 @@ describe("登录失败限额保护", () => {
     (service as any).trustProxyCidrs = ["10.0.0.0/8"];
     const ctx = { req: { socket: { remoteAddress: "10.9.0.1" } } };
     for (let i = 0; i < 100; i++) {
-      assert.throws(() => service.addErrorTimes(`dos-identity-${i}`, "bad", undefined, ctx));
+      assert.throws(() => service.addErrorTimes(`limit-identity-${i}`, "bad", undefined, ctx));
     }
-    assert.throws(() => service.addErrorTimes("dos-identity-overflow", "bad", undefined, ctx), /登录失败次数过多/);
-    assert.equal(loginFailCache.get("login_error_times:dos-identity-overflow"), undefined);
+    assert.throws(() => service.addErrorTimes("limit-identity-overflow", "bad", undefined, ctx), /登录失败次数过多/);
+    assert.equal(loginFailCache.get("login_error_times:limit-identity-overflow"), undefined);
   });
 
   it("可信代理才采信XFF，非可信来源回退socket IP", () => {
@@ -30,11 +30,11 @@ describe("登录失败限额保护", () => {
   });
 
   it("登录失败计数与2FA会话使用独立存储", () => {
-    cache.set("login_2fa_code:dos-marker", 7, { ttl: 60000 });
+    cache.set("login_2fa_code:session-marker", 7, { ttl: 60000 });
     for (let i = 0; i < 200; i++) {
-      loginFailCache.set(`dos-fill-${i}`, i, 60000);
+      loginFailCache.set(`fill-${i}`, i, 60000);
     }
-    assert.equal(cache.get("login_2fa_code:dos-marker"), 7);
-    cache.delete("login_2fa_code:dos-marker");
+    assert.equal(cache.get("login_2fa_code:session-marker"), 7);
+    cache.delete("login_2fa_code:session-marker");
   });
 });
