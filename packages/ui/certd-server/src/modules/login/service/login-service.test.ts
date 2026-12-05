@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import jwt from "jsonwebtoken";
 import esmock from "esmock";
 import { LoginService } from "./login-service.js";
-import { cache } from "@certd/basic";
+import { login2faCache } from "./login-2fa-cache.js";
 
 function createLoginService() {
   const service = new LoginService();
@@ -231,7 +231,7 @@ describe("LoginService 两步验证 Passkey", () => {
 
   it("生成选项绑定登录用户与login2fa用途", async () => {
     const service = await createPlusService();
-    cache.set("login_2fa_code:login-passkey-1", 11, { ttl: 60000 });
+    login2faCache.set("login_2fa_code:login-passkey-1", "11", 60000);
     let captured: any;
     service.passkeyService = {
       async generateAuthenticationOptions(_ctx: any, opts: any) {
@@ -242,12 +242,12 @@ describe("LoginService 两步验证 Passkey", () => {
     const options: any = await service.generateTwoFactorPasskeyOptions("login-passkey-1", {} as any);
     assert.equal(options.challenge, "challenge-1");
     assert.deepEqual(captured, { userId: 11, purpose: "login2fa", userVerification: "required" });
-    cache.delete("login_2fa_code:login-passkey-1");
+    login2faCache.delete("login_2fa_code:login-passkey-1");
   });
 
   it("验证通过后消费2FA会话并签发当前用户令牌", async () => {
     const service = await createPlusService();
-    cache.set("login_2fa_code:login-passkey-2", 12, { ttl: 60000 });
+    login2faCache.set("login_2fa_code:login-passkey-2", "12", 60000);
     let verifyOpts: any;
     service.passkeyService = {
       async verifyAuthenticationResponse(_credential: any, _challenge: string, _ctx: any, opts: any) {
@@ -259,7 +259,7 @@ describe("LoginService 两步验证 Passkey", () => {
     const token: any = await service.loginByTwoFactorPasskey({ loginId: "login-passkey-2", credential: { id: "c" }, challenge: "ch" }, {} as any);
     assert.equal(token.userId, 12);
     assert.deepEqual(verifyOpts, { expectedUserId: 12, purpose: "login2fa", requireUserVerification: true });
-    assert.equal(cache.get("login_2fa_code:login-passkey-2"), undefined);
+    assert.equal(login2faCache.get("login_2fa_code:login-passkey-2"), undefined);
   });
 
   it("登录会话过期时拒绝", async () => {

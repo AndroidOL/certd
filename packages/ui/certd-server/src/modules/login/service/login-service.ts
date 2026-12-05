@@ -4,7 +4,7 @@ import jwt from "jsonwebtoken";
 import { AuthException, CommonException, Need2FAException, SysPrivateSettings, SysSettingsService } from "@certd/lib-server";
 import { RoleService } from "../../sys/authority/service/role-service.js";
 import { UserEntity } from "../../sys/authority/entity/user.js";
-import { cache, logger, utils } from "@certd/basic";
+import { logger, utils } from "@certd/basic";
 import { LoginErrorException } from "@certd/lib-server";
 import { CodeService } from "../../basic/service/code-service.js";
 import { TwoFactorService } from "../../mine/service/two-factor-service.js";
@@ -16,11 +16,15 @@ import { PasskeyService } from "./passkey-service.js";
 import { InviteService } from "@certd/commercial-core";
 import { EntityManager } from "typeorm";
 import { LoginFailCacheCapacityError, loginFailCache } from "./login-fail-cache.js";
+import { login2faCache } from "./login-2fa-cache.js";
 import { resolveClientIp } from "../../acme-server/protocol/acme-access.js";
 
 const PASSWORD_LOGIN_GRACE_PERIOD_SECONDS = 10 * 60;
 const LOGIN_IP_FAIL_MAX = 100;
 const LOGIN_IP_FAIL_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_2FA_SESSION_TTL_MS = 2 * 60 * 1000;
+const LOGIN_2FA_CREATE_IP_MAX = 20;
+const LOGIN_2FA_CREATE_IP_WINDOW_MS = 5 * 60 * 1000;
 
 /**
  */
@@ -176,7 +180,7 @@ export class LoginService {
       info = await this.register("mobile", registerUser, req.inviteCode);
     }
     this.clearCacheOnSuccess(mobile);
-    return this.onLoginSuccess(info);
+    return this.onLoginSuccess(info, ctx);
   }
 
   async loginByPassword(req: { username: string; password: string; phoneCode: string }, ctx?: any) {
@@ -203,10 +207,17 @@ export class LoginService {
       this.addErrorTimes(username, "用户名或密码错误", info.id, ctx);
     }
     this.clearCacheOnSuccess(username);
-    return this.onLoginSuccess(info);
+    return this.onLoginSuccess(info, ctx);
   }
 
-  async checkTwoFactorEnabled(userId: number) {
+  private clearTwoFactorSessionIndex(userId: number, loginId: string) {
+    const indexKey = `login_2fa_user:${userId}`;
+    if (login2faCache.get(indexKey) === loginId) {
+      login2faCache.delete(indexKey);
+    }
+  }
+
+  async checkTwoFactorEnabled(userId: number, ctx?: any) {
     //检查是否开启多重认证
     if (!isPlus()) {
       return true;
@@ -216,11 +227,30 @@ export class LoginService {
 
     const authenticatorSetting = twoFactorSetting.authenticator;
     if (authenticatorSetting.enabled && twoFactorSetting.loginEnabled !== false) {
-      //要检查
+      const indexKey = `login_2fa_user:${userId}`;
+      const existingLoginId = login2faCache.get(indexKey);
+      if (existingLoginId && login2faCache.get(`login_2fa_code:${existingLoginId}`) !== undefined) {
+        throw new Need2FAException("已开启多重认证，请在2分钟内输入OPT验证码", existingLoginId);
+      }
+
+      const ip = this.resolveRequestIp(ctx);
+      if (ip) {
+        const attempts = loginFailCache.increment(`login_2fa_create:ip:${ip}`, LOGIN_2FA_CREATE_IP_WINDOW_MS);
+        if (attempts > LOGIN_2FA_CREATE_IP_MAX) {
+          throw new CommonException("请求过于频繁，请稍后再试");
+        }
+      }
+
       const randomKey = utils.id.simpleNanoId(12);
-      cache.set(`login_2fa_code:${randomKey}`, userId, {
-        ttl: 60 * 1000 * 2,
-      });
+      login2faCache.set(`login_2fa_code:${randomKey}`, String(userId), LOGIN_2FA_SESSION_TTL_MS);
+      if (!login2faCache.setIfAbsent(indexKey, randomKey, LOGIN_2FA_SESSION_TTL_MS)) {
+        const winner = login2faCache.get(indexKey);
+        if (winner && login2faCache.get(`login_2fa_code:${winner}`) !== undefined) {
+          login2faCache.delete(`login_2fa_code:${randomKey}`);
+          throw new Need2FAException("已开启多重认证，请在2分钟内输入OPT验证码", winner);
+        }
+        login2faCache.set(indexKey, randomKey, LOGIN_2FA_SESSION_TTL_MS);
+      }
       throw new Need2FAException("已开启多重认证，请在2分钟内输入OPT验证码", randomKey);
     }
   }
@@ -230,11 +260,16 @@ export class LoginService {
     if (!isPlus()) {
       throw new Error("本功能需要开通Certd专业版");
     }
-    const userId = cache.get(`login_2fa_code:${req.loginId}`);
+    const userId = login2faCache.get(`login_2fa_code:${req.loginId}`);
     if (!userId) {
       throw new AuthException("已超时，请返回重新登录");
     }
     await this.twoFactorService.verifyAuthenticatorCode(userId, req.verifyCode);
+    const consumedUserId = login2faCache.take(`login_2fa_code:${req.loginId}`);
+    if (consumedUserId == null || Number(consumedUserId) !== Number(userId)) {
+      throw new AuthException("登录会话已失效，请返回重新登录");
+    }
+    this.clearTwoFactorSessionIndex(Number(userId), req.loginId);
 
     const user = await this.userService.info(userId);
     if (!user) {
@@ -247,7 +282,7 @@ export class LoginService {
     if (!loginId) {
       throw new AuthException("登录会话已失效，请返回重新登录");
     }
-    const userId = cache.get(`login_2fa_code:${loginId}`);
+    const userId = login2faCache.get(`login_2fa_code:${loginId}`);
     if (!userId) {
       throw new AuthException("已超时，请返回重新登录");
     }
@@ -287,8 +322,12 @@ export class LoginService {
       purpose: "login2fa",
       requireUserVerification: true,
     });
-    // Passkey已验证，消费登录2FA会话，避免验证码重复使用
-    cache.delete(`login_2fa_code:${req.loginId}`);
+    // Passkey已验证，原子消费登录2FA会话，避免重复签发
+    const consumedUserId = login2faCache.take(`login_2fa_code:${req.loginId}`);
+    if (consumedUserId == null || Number(consumedUserId) !== Number(userId)) {
+      throw new AuthException("登录会话已失效，请返回重新登录");
+    }
+    this.clearTwoFactorSessionIndex(Number(userId), req.loginId);
     const user = await this.userService.info(userId);
     if (!user) {
       throw new AuthException("用户不存在");
@@ -296,11 +335,11 @@ export class LoginService {
     return this.generateToken(user);
   }
 
-  private async onLoginSuccess(info: UserEntity) {
+  private async onLoginSuccess(info: UserEntity, ctx?: any) {
     if (info.status === 0) {
       throw new CommonException("用户已被禁用");
     }
-    await this.checkTwoFactorEnabled(info.id);
+    await this.checkTwoFactorEnabled(info.id, ctx);
     return this.generateToken(info);
   }
 
