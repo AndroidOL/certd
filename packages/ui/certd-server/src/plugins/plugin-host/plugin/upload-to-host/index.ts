@@ -2,7 +2,7 @@ import { AbstractTaskPlugin, IsTaskPlugin, pluginGroups, RunStrategy, TaskInput,
 import { CertInfo, CertReader, CertReaderHandleContext } from "@certd/plugin-cert";
 import dayjs from "dayjs";
 import { SshAccess, SshClient } from "../../../plugin-lib/ssh/index.js";
-import { CertApplyPluginNames } from "@certd/plugin-cert";
+import { CertApplyPluginNames, detectSm2PrivateKey } from "@certd/plugin-cert";
 @IsTaskPlugin({
   name: "uploadCertToHost",
   title: "主机-部署证书到SSH主机",
@@ -316,6 +316,17 @@ export class UploadCertToHostPlugin extends AbstractTaskPlugin {
     }
 
     const certReader = new CertReader(cert);
+    if (this.certType === "jks" && cert?.key) {
+      let isSm2 = false;
+      try {
+        isSm2 = await detectSm2PrivateKey(cert.key);
+      } catch (e) {
+        isSm2 = false;
+      }
+      if (isSm2) {
+        throw new Error("SM2证书不支持JKS格式，请改用pem/pfx/der/p7b");
+      }
+    }
 
     const executeCmd = async (script: string, connectConf: SshAccess) => {
       if (script && script.trim()) {
