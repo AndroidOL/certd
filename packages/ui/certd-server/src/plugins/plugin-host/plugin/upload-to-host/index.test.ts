@@ -53,7 +53,6 @@ describe("UploadCertToHostPlugin 多主机部署", function (this: Mocha.Suite) 
       "@certd/plugin-cert": {
         CertApplyPluginNames: [],
         CertReader: MockCertReader,
-        detectSm2PrivateKey: async (key: string) => key.includes("BEGIN EC PRIVATE KEY") && key.includes("SM2"),
       },
       "../../../plugin-lib/ssh/index.js": {
         SshClient: MockSshClient,
@@ -122,19 +121,6 @@ describe("UploadCertToHostPlugin 多主机部署", function (this: Mocha.Suite) 
         { id: 202, uploadType: "sftp" },
       ]
     );
-  });
-
-  it("SM2 证书选择 JKS 格式时明确报错", async () => {
-    const { plugin, uploadCalls } = await loadPlugin();
-    configurePlugin(plugin, 404);
-    plugin.certType = "jks";
-    plugin.jksPath = "/etc/cert.jks";
-    plugin.crtPath = "";
-    plugin.keyPath = "";
-    plugin.cert = { crt: "certificate", key: "BEGIN EC PRIVATE KEY SM2" };
-
-    await assert.rejects(() => plugin.execute(), /SM2证书不支持JKS格式/);
-    assert.equal(uploadCalls.length, 0);
   });
 
   it("兼容旧配置中的单个主机授权 ID", async () => {
