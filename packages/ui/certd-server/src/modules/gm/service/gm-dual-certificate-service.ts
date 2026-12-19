@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { createSm2Csr, generateSm2PrivateKey, getSm2PublicKeyPem, signSm2Csr, LocalSm2KmcProvider, GmKmcEnvelope, GmKmcProvider } from "@certd/plugin-lib";
+import { createSm2Csr, generateSm2PrivateKey, getSm2PublicKeyPem, signSm2Csr, getGmKmcProvider, GmKmcEnvelope, GmKmcProvider } from "@certd/plugin-lib";
 import { GmCertificatePairEntity } from "../entity/gm-certificate-pair.js";
 
 export type GmCertificateRole = "signature" | "encryption";
@@ -73,7 +73,7 @@ export class GmDualCertificateService {
       keyUsage: "digitalSignature",
     });
 
-    const kmc = req.kmc || new LocalSm2KmcProvider();
+    const kmc = req.kmc || getGmKmcProvider();
     const encryptionKey = await kmc.generateEncryptionKey({ domains, commonName });
     const encryptionCert = await signSm2Csr({
       caCertPem: req.caCertPem,

@@ -12,6 +12,7 @@ import { AccessEntity, BaseService, EncryptService, PageReq, SysSettingsService,
 import { LocalCaEntity } from "../entity/local-ca.js";
 import { GmCertificatePairEntity } from "../../gm/entity/gm-certificate-pair.js";
 import { GmDualCertificateService } from "../../gm/service/gm-dual-certificate-service.js";
+import { getGmKmcProvider } from "@certd/plugin-lib";
 import { LocalCaAdminEntity } from "../entity/local-ca-admin.js";
 import { LocalCaGrantEntity } from "../entity/local-ca-grant.js";
 import { AcmeAccountEntity, AcmeEabEntity, AcmeOrderEntity } from "../../acme-server/entity/acme-server.js";
@@ -1182,6 +1183,7 @@ export class LocalCaService extends BaseService<LocalCaEntity> {
             caPrivateKeyPem: privateKeyPem,
             domains,
             validityDays,
+            kmc: getGmKmcProvider(),
           });
           await this.assertCaStillUsable(ca.id);
           if (!ca.baseUrlLocked) {

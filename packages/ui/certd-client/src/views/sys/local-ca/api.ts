@@ -48,6 +48,14 @@ export const localCaApi = {
     });
   },
 
+  async IssueDual(data: any) {
+    return await req({
+      url: apiPrefix + "/issueDual",
+      method: "post",
+      data: { ...data, verifyToken: getSecretAccessToken() },
+    });
+  },
+
   async CreateIntermediate(data: any) {
     return await req({
       url: apiPrefix + "/intermediate",

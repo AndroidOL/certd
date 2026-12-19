@@ -571,6 +571,21 @@ export class CertApplyPlugin extends CertApplyBasePlugin {
   reuseKey = false;
 
   @TaskInput({
+    title: "申请国密双证书",
+    value: false,
+    component: {
+      name: "a-switch",
+      vModel: "checked",
+    },
+    helper: "仅支持国密双证书扩展的ACME颁发机构可用；申请SM2签名证书+加密证书，现有单证书字段仍使用签名证书。",
+    maybeNeed: true,
+    mergeScript: `return {
+      show: ctx.compute(({form}) => form.sslProviderSupportsSm2 === true)
+    }`,
+  })
+  dualCertificate = false;
+
+  @TaskInput({
     title: "证书配置",
     value: "classic",
     component: {
@@ -922,6 +937,9 @@ export class CertApplyPlugin extends CertApplyBasePlugin {
 
     while (true) {
       try {
+        if (this.dualCertificate) {
+          return await this.acme.orderDual(orderOptions as any);
+        }
         return await this.acme.order(orderOptions);
       } catch (e: any) {
         if (e instanceof NonRetryableException) {

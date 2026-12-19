@@ -197,6 +197,27 @@ export class LocalCaController extends CrudController<LocalCaService> {
     return this.ok(res);
   }
 
+  @Post("/issueDual", { description: Constants.per.authOnly, summary: "签发国密双证书叶子" })
+  async issueDual(@Body(ALL) body: any) {
+    const { userId, projectId } = await this.checkCaAccess(body.id);
+    this.assertStepUp(body.verifyToken, "签发国密双证书");
+    const domains = Array.isArray(body.domains)
+      ? body.domains
+      : String(body.domains || "")
+          .split(/[,\n]+/)
+          .map((item: string) => item.trim())
+          .filter(Boolean);
+    const res = await this.service.issueDualLeaf({
+      id: Number(body.id),
+      userId,
+      projectId,
+      domains,
+      validityDays: body.validityDays ? Number(body.validityDays) : undefined,
+    });
+    this.auditLog({ content: `为本地CA(ID:${body.id})签发国密双证书叶子(pair:${res.pairId})` });
+    return this.ok(res);
+  }
+
   @Post("/info", { description: Constants.per.authOnly, summary: "查询本地CA详情" })
   async info(@Query("id") id: number) {
     const userId = this.getUserId();

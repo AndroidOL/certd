@@ -9,7 +9,7 @@ import { In, LessThan, MoreThan, Not, Repository } from "typeorm";
 import type { AcmeIssuerBackend } from "../acme-issuer-backend.js";
 import type { AcmeIssuedCertificateStore } from "../acme-issued-certificate-store.js";
 import { getCsrDomains, matchAllowedDomains, normalizeDomains, verifyCertIssuedBy } from "../../cert/service/cert-utils.js";
-import { buildSm2Auth01Message, LocalSm2KmcProvider, verifySm2Data } from "@certd/plugin-lib";
+import { buildSm2Auth01Message, getGmKmcProvider, verifySm2Data } from "@certd/plugin-lib";
 import { AcmeAccountEntity, AcmeAuthzEntity, AcmeChallengeEntity, AcmeEabEntity, AcmeOrderEntity } from "../entity/acme-server.js";
 import { AcmeProblem, assertJwkStrength, base64urlDecode, decodeJws, jwkThumbprint, randomId, sha256Base64Url, verifyJwsSignature } from "../protocol/acme-jws.js";
 import { DEFAULT_INTRANET_RULES, matchIpAllowlist, matchesIpRule, resolveClientIp } from "../protocol/acme-access.js";
@@ -81,6 +81,9 @@ export class AcmeServerService {
 
   @Config("koa")
   koaConfig: any;
+
+  /** 可注入生产 KMC Provider；默认使用 plugin-lib 的 provider 注册表 */
+  gmKmcProvider?: any;
 
   @Inject("acmeIssuedCertificateStore")
   certificateStore: AcmeIssuedCertificateStore;
@@ -510,7 +513,7 @@ export class AcmeServerService {
           const authKey = JSON.parse(auth01Challenge!.keyAuthorization);
           await this.assertEncryptionSignatureCertReady(orderRepository, caId, account, order, authKey);
           const recipientPublicKeyPem = sm2JwkToPublicKeyPem(authKey);
-          const kmc = new LocalSm2KmcProvider();
+          const kmc = this.gmKmcProvider || getGmKmcProvider();
           const domains = JSON.parse(order.identifiers).map((item: any) => item.value);
           const encryptionKey = await kmc.generateEncryptionKey({ domains, commonName: domains[0] });
           csrPem = encryptionKey.csrPem;

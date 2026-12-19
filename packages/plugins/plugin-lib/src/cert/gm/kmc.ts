@@ -20,6 +20,17 @@ export interface GmKmcProvider {
   openEnvelope(opts: { privateKeyPem: string; envelope: GmKmcEnvelope | string }): Promise<string>;
 }
 
+let configuredKmcProvider: GmKmcProvider | undefined;
+
+/** 注入生产 KMC/CMS Provider；未配置时默认使用本地测试 Provider。 */
+export function setGmKmcProvider(provider: GmKmcProvider | undefined) {
+  configuredKmcProvider = provider;
+}
+
+export function getGmKmcProvider(): GmKmcProvider {
+  return configuredKmcProvider || new LocalSm2KmcProvider();
+}
+
 /**
  * 本地 SM2 KMC 适配器。
  * 仅用于单机/本地 CA 的双证书流程验证；生产 KMC 应实现同一接口并替换密钥托管与信封格式。
