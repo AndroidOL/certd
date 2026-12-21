@@ -811,6 +811,11 @@ describe("AcmeServerService finalize 订单签发CA持久化", () => {
     };
     service.orderRepository = orderRepository;
     service.accountRepository = { manager: orderRepository.manager };
+    service.challengeRepository = {
+      async findOne() {
+        return null;
+      },
+    };
     service.certificateStore = { async saveIssuedCertificate() {} };
     service.issuer = {
       async getAcmeCaForUpdate() {

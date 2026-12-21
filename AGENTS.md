@@ -12,6 +12,12 @@ Certd 是可私有化部署的 SSL/TLS 证书自动化管理平台。核心模�
 - 除非任务明确要求，不修改或提交运行时、构建产物：根目录的 `node_modules`、`logs`、`output`、`lerna-debug.log`、`tmp-certd-client-vite*.log`，后端的 `data` / `logs`，各包的 `dist`，以及插件 metadata/yaml 导出结果。
 - 分析插件动态依赖时，可只读查看后端运行目录的 `data/.runtime-deps`，以实际安装的第三方 SDK 版本为准；不得纳入提交。
 
+### 分支与发布协作规则
+
+- Certd 后续开发直接在 `AndroidOL/certd` 的 `v2-main` 分支更新，不再向上游 `certd/certd` 创建或提交新的 PR；完成验证后正常提交并推送 `v2-main`。
+- `v2-main` 长期保留两项定制能力：PR #881（SM2/SM3/SM4 国密证书、ACME 与双证书体系）和 PR #888（数据库备份与恢复）。后续同步或调整基线时不得丢失、回退这两项能力。
+- 当前 `v2-main` 基于最新 `v2-dev` 基线集成上述能力；从下一次正式发布后，`AndroidOL/certd` 的 `v2-main` 与 `certd/certd` 的 `v2` 分支对齐，并继续保留 PR #881 和 #888 能力。
+
 ### 按任务定位
 
 | 任务 | 优先入口 |
