@@ -16,6 +16,7 @@ import {
   ValidateException,
 } from "@certd/lib-server";
 import { PipelineEntity } from "../entity/pipeline.js";
+import { beginRestoreBackgroundTask, isRestoreMaintenanceActive } from "../../db/backup/maintenance.js";
 import { PipelineDetail } from "../entity/vo/pipeline-detail.js";
 import {
   AfterTask,
@@ -841,6 +842,24 @@ export class PipelineService extends BaseService<PipelineEntity> {
    * wait=false 仍等待前置检查与初始化，返回执行信息后由后台继续运行。
    */
   async run(req: { id: number; triggerId?: string; stepId?: string; wait?: boolean }) {
+    if (isRestoreMaintenanceActive()) {
+      logger.warn(`流水线${req.id}在数据库恢复维护期间被跳过`);
+      return;
+    }
+    const tracker = {
+      release: beginRestoreBackgroundTask(),
+      transferred: false,
+    };
+    try {
+      return await this.runInternal(req, tracker);
+    } finally {
+      if (!tracker.transferred) {
+        tracker.release();
+      }
+    }
+  }
+
+  private async runInternal(req: { id: number; triggerId?: string; stepId?: string; wait?: boolean }, tracker: { release: () => void; transferred: boolean }) {
     const { triggerId = null, stepId, wait = true } = req;
     const entity: PipelineEntity = await this.info(req.id);
     if (!entity) {
@@ -1003,13 +1022,15 @@ export class PipelineService extends BaseService<PipelineEntity> {
         // throw e;
       } finally {
         runningTasks.delete(historyId);
+        tracker.release();
       }
     };
 
     if (wait) {
       await run();
     } else {
-      run();
+      tracker.transferred = true;
+      void run();
     }
 
     return {
